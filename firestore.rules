@@ -1,0 +1,121 @@
+// ================================================================
+// KASHA BORMI? — Firebase Firestore Security Rules
+// Firebase Console → Firestore → Rules tabiga joylashtiring
+// ================================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ──────────────────────────────────────
+    function isAuth() {
+      return request.auth != null;
+    }
+    function isSelf(uid) {
+      return isAuth() && request.auth.uid == uid;
+    }
+    function getUser() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isAdmin() {
+      return isAuth() && getUser().role == 'admin';
+    }
+    function isStoreOwner(storeId) {
+      return isAuth() && get(/databases/$(database)/documents/stores/$(storeId)).data.ownerId == request.auth.uid;
+    }
+    function isVerifiedStore(storeId) {
+      return get(/databases/$(database)/documents/stores/$(storeId)).data.status == 'verified';
+    }
+
+    // ── Users ─────────────────────────────────────────────────
+    match /users/{uid} {
+      allow read: if isAuth();
+      allow create: if isSelf(uid);
+      allow update: if isSelf(uid) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ── Stores ────────────────────────────────────────────────
+    match /stores/{storeId} {
+      // Anyone can read verified stores
+      allow read: if resource.data.status == 'verified' || isAdmin() || isStoreOwner(storeId);
+      // Authenticated users can create (register store)
+      allow create: if isAuth() && request.resource.data.ownerId == request.auth.uid;
+      // Owner can update (except status), admin can update all
+      allow update: if isAdmin() ||
+        (isStoreOwner(storeId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'subscriptionPlan']));
+      allow delete: if isAdmin();
+
+      // ── Inventory (subcollection) ──────────────────────────
+      match /inventory/{productId} {
+        allow read: if isVerifiedStore(storeId) || isAdmin() || isStoreOwner(storeId);
+        allow write: if isStoreOwner(storeId) || isAdmin();
+      }
+    }
+
+    // ── Products (global catalog) ─────────────────────────────
+    match /products/{productId} {
+      allow read: if true;  // Public
+      allow create, update: if isAdmin() || isAuth(); // Store owners can suggest
+      allow delete: if isAdmin();
+    }
+
+    // ── Orders ───────────────────────────────────────────────
+    match /orders/{orderId} {
+      allow read: if isAuth() &&
+        (resource.data.userId == request.auth.uid ||
+         isStoreOwner(resource.data.storeId) ||
+         isAdmin());
+      allow create: if isAuth() && request.resource.data.userId == request.auth.uid;
+      allow update: if isStoreOwner(resource.data.storeId) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ── Reviews ──────────────────────────────────────────────
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuth() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAdmin() ||
+        (isAuth() && resource.data.userId == request.auth.uid);
+    }
+
+    // ── Stock Alerts ──────────────────────────────────────────
+    match /stockAlerts/{alertId} {
+      allow read, write: if isAuth() && resource.data.userId == request.auth.uid;
+      allow create: if isAuth() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // ── Notifications ─────────────────────────────────────────
+    match /notifications/{notifId} {
+      allow read: if isAuth() && resource.data.userId == request.auth.uid;
+      allow create: if isAdmin();
+      allow update: if isAuth() && resource.data.userId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    // ── Announcements ─────────────────────────────────────────
+    match /announcements/{annId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ── Banners ───────────────────────────────────────────────
+    match /banners/{bannerId} {
+      allow read: if resource.data.isActive == true;
+      allow write: if isAdmin();
+    }
+
+    // ── Search Logs (analytics) ───────────────────────────────
+    match /searchLogs/{logId} {
+      allow create: if true;  // Anonymous logging ok
+      allow read: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ── Admin Stats ───────────────────────────────────────────
+    match /adminStats/{docId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
+    }
+  }
+}
